@@ -40,54 +40,12 @@ const NODE_ENV = process.env.NODE_ENV || 'development';
 
 // Security Middleware
 app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      scriptSrc: ["'self'"],
-      imgSrc: ["'self'", "data:", "https:"],
-    },
-  },
+  contentSecurityPolicy: false,
 }));
 
 // CORS Configuration
 const corsOptions = {
-  origin: function (origin, callback) {
-    const allowedOrigins = [
-      process.env.ADMIN_PANEL_URL,
-      process.env.MOBILE_APP_URL,
-      'http://localhost:3000',
-      'http://localhost:3030',
-      'http://localhost:19006',
-      'http://localhost:8081',
-      // Allow local network IPs for testing
-      /^http:\/\/192\.168\.\d+\.\d+(:\d+)?$/,
-      /^http:\/\/10\.\d+\.\d+\.\d+(:\d+)?$/,
-      // Allow serveo tunnels
-      /^https:\/\/[a-z0-9-]+-86-98-144-77\.serveousercontent\.com$/,
-      // Allow localtunnel
-      /^https:\/\/[a-z0-9-]+\.loca\.lt$/,
-    ].filter(Boolean);
-    
-    // Allow requests with no origin (mobile apps, curl, etc.)
-    if (!origin) {
-      callback(null, true);
-      return;
-    }
-    
-    if (allowedOrigins.some(allowed => 
-      allowed instanceof RegExp ? allowed.test(origin) : allowed === origin
-    )) {
-      callback(null, true);
-    } else {
-      // In development, allow all origins
-      if (process.env.NODE_ENV === 'development') {
-        callback(null, true);
-      } else {
-        callback(new Error('Not allowed by CORS'));
-      }
-    }
-  },
+  origin: '*',
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
@@ -101,40 +59,43 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Logging
 if (NODE_ENV === 'development') {
   app.use(morgan('dev'));
-} else {
-  app.use(morgan('combined'));
 }
 
-// Rate Limiting
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // limit each IP to 100 requests per windowMs
-  message: 'Too many requests from this IP, please try again later.',
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 5,
-  message: 'Too many authentication attempts, please try again later.',
-});
-
-app.use('/api/', limiter);
-app.use('/api/auth/login', authLimiter);
-app.use('/api/auth/register', authLimiter);
+// Rate Limiting - disabled for serverless
+if (NODE_ENV !== 'production' || !process.env.VERCEL) {
+  const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 100,
+    message: 'Too many requests from this IP, please try again later.',
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.use('/api/', limiter);
+}
 
 // Health Check
-app.get('/health', (req, res) => {
-  res.json({
-    status: 'OK',
-    timestamp: new Date().toISOString(),
-    environment: NODE_ENV,
-    version: '1.0.0',
-  });
+app.get('/health', async (req, res) => {
+  try {
+    await sequelize.authenticate();
+    res.json({
+      status: 'OK',
+      timestamp: new Date().toISOString(),
+      environment: NODE_ENV,
+      database: 'connected',
+      version: '1.0.0',
+    });
+  } catch (error) {
+    res.status(500).json({
+      status: 'ERROR',
+      timestamp: new Date().toISOString(),
+      environment: NODE_ENV,
+      database: 'disconnected',
+      error: error.message,
+    });
+  }
 });
 
-// Root route - redirect to health
+// Root route
 app.get('/', (req, res) => {
   res.json({
     name: 'Quran App API',
@@ -143,8 +104,16 @@ app.get('/', (req, res) => {
     endpoints: {
       health: '/health',
       api: '/api',
-      docs: 'See README.md for API documentation'
     }
+  });
+});
+
+// Simple test endpoint
+app.get('/test', (req, res) => {
+  res.json({
+    success: true,
+    message: 'Connection successful',
+    timestamp: new Date().toISOString(),
   });
 });
 
@@ -183,18 +152,11 @@ app.use((req, res) => {
 // Global Error Handler
 app.use(errorHandler);
 
-// Database Connection and Server Start
+// Database Connection and Server Start (for local/traditional hosting)
 const startServer = async () => {
   try {
     await sequelize.authenticate();
     console.log('Database connection established successfully.');
-    
-    // Sync database (in production, use migrations)
-    // Disabled auto-sync to prevent foreign key errors
-    // if (NODE_ENV === 'development') {
-    //   await sequelize.sync({ alter: true });
-    //   console.log('Database synchronized.');
-    // }
     
     app.listen(PORT, '0.0.0.0', () => {
       console.log(`
@@ -203,15 +165,10 @@ const startServer = async () => {
 ========================================
   Environment: ${NODE_ENV}
   Port: ${PORT}
-  Database: ${process.env.DB_NAME}
   
   Available endpoints:
   - Health:    http://localhost:${PORT}/health
   - API:       http://localhost:${PORT}/api
-  
-  For local network testing:
-  - Find your IP: ipconfig (Windows) or ifconfig (Mac/Linux)
-  - Use: http://YOUR_IP:${PORT}
 ========================================
       `);
     });
@@ -232,17 +189,10 @@ process.on('unhandledRejection', (err) => {
   process.exit(1);
 });
 
-startServer();
-
-module.exports = app;
-rts = app;
-
-// Simple test endpoint for connectivity
-app.get('/test', (req, res) => {
-  res.json({
-    success: true,
-    message: 'Connection successful',
-    timestamp: new Date().toISOString(),
-    ip: req.ip
-  });
-});
+// For Vercel serverless - export app without starting server
+if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  module.exports = app;
+} else {
+  startServer();
+  module.exports = app;
+}

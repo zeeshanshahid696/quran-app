@@ -27,28 +27,44 @@ const config = {
     logging: false,
   },
   production: {
-    dialect: process.env.DB_DIALECT || 'postgres',
-    host: process.env.DB_HOST,
-    port: process.env.DB_PORT || 5432,
-    username: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
+    dialect: 'postgres',
     logging: false,
     pool: {
-      max: 20,
-      min: 5,
-      acquire: 60000,
-      idle: 20000,
+      max: 5,
+      min: 0,
+      acquire: 30000,
+      idle: 10000,
     },
-    dialectOptions: process.env.DB_DIALECT === 'postgres' ? {
+    dialectOptions: {
       ssl: {
         require: true,
         rejectUnauthorized: false,
       },
-    } : undefined,
+    },
   },
 };
 
-const sequelize = new Sequelize(config[NODE_ENV]);
+// Use DATABASE_URL if available (for Neon, Heroku, etc.)
+let sequelize;
+if (process.env.DATABASE_URL) {
+  sequelize = new Sequelize(process.env.DATABASE_URL, {
+    dialect: 'postgres',
+    logging: false,
+    pool: {
+      max: 5,
+      min: 0,
+      acquire: 30000,
+      idle: 10000,
+    },
+    dialectOptions: {
+      ssl: {
+        require: true,
+        rejectUnauthorized: false,
+      },
+    },
+  });
+} else {
+  sequelize = new Sequelize(config[NODE_ENV]);
+}
 
 module.exports = { sequelize, Sequelize };
